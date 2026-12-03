@@ -517,7 +517,11 @@ class DefaultPlayer(BasePlayer):
 
         filter_name = _filter.__name__.lower()
 
-        filter_instance = self.filters.get(filter_name, _filter())  # type: ignore
+        filter_instance = self.filters.get(filter_name)
+
+        if filter_instance is None:
+            filter_instance = _filter()  # type: ignore[call-arg]
+
         filter_instance.update(**kwargs)
         self.filters[filter_name] = filter_instance
         await self._apply_filters()
