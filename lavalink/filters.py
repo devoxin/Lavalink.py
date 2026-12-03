@@ -25,7 +25,7 @@ SOFTWARE.
 # At least, until I can come up with a better solution to doing this.
 # pylint: disable=arguments-differ
 
-from typing import Any, Dict, Sequence, Tuple, overload
+from typing import Any, Dict, MutableSequence, Sequence, Tuple, overload
 
 from .abc import Filter
 from .common import MISSING
@@ -79,13 +79,21 @@ class Volume(Filter[float]):
         return {'volume': self.values}
 
 
-class Equalizer(Filter[Sequence[float]]):
+class Equalizer(Filter[MutableSequence[float]]):
     """
     Allows modifying the gain of 15 bands, to boost or reduce the volume of specific frequency ranges.
     For example, this could be used to boost the low (bass) frequencies to act as a 'bass boost'.
     """
     def __init__(self, gains: Sequence[float] = MISSING):
-        super().__init__([0.0] * 15 if gains is MISSING else gains)
+        values: MutableSequence[float]
+        if gains is MISSING:
+            values = [0.0] * 15
+        elif isinstance(gains, MutableSequence):
+            values = gains
+        else:
+            values = list(gains)
+
+        super().__init__(values)
 
     @overload
     def update(self, *, bands: Sequence[Tuple[int, float]]):
