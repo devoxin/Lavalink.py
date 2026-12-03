@@ -174,14 +174,17 @@ class Transport:
             if asyncio.current_task() is not connection_task:
                 raise RuntimeError('Cannot establish a new connection while already connected. Close the existing connection first.')
 
-        headers = {
-            'Authorization': self._password,
-            'User-Id': str(self.client._user_id),
-            'Client-Name': f'Lavalink.py/{__import__("lavalink").__version__}'
-        }
+        def _build_headers() -> Dict[str, str]:
+            headers = {
+                'Authorization': self._password,
+                'User-Id': str(self.client._user_id),
+                'Client-Name': f'Lavalink.py/{__import__("lavalink").__version__}'
+            }
 
-        if self.session_id is not None:
-            headers['Session-Id'] = self.session_id
+            if self.session_id is not None:
+                headers['Session-Id'] = self.session_id
+
+            return headers
 
         _log.info('[Node:%s] Establishing WebSocket connection to Lavalink...', self._node.name)
 
@@ -196,7 +199,7 @@ class Transport:
                 await self._close_socket(self._ws)
 
                 try:
-                    socket = await self._session.ws_connect(connection_url, headers=headers, heartbeat=40)
+                    socket = await self._session.ws_connect(connection_url, headers=_build_headers(), heartbeat=40)
                     self._ws = socket
                 except aiohttp.WSServerHandshakeError as handshake_error:
                     if handshake_error.status in (401, 403):  # Special handling for 401/403 (Unauthorized/Forbidden).
