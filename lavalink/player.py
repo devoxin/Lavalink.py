@@ -28,7 +28,7 @@ from typing import (TYPE_CHECKING, Any, Dict, List, Optional, Type,  # Literal
                     TypeVar, Union)
 
 from .abc import BasePlayer, DeferredAudioTrack
-from .common import MISSING
+from .common import MISSING, TrackT
 from .errors import ClientError, RequestError
 from .events import (Event, NodeChangedEvent, PlayerErrorEvent, QueueEndEvent,
                      TrackEndEvent, TrackStuckEvent)
@@ -194,8 +194,7 @@ class DefaultPlayer(BasePlayer):
         except KeyError:
             pass
 
-    def add(self, track: Union[AudioTrack, 'DeferredAudioTrack', Dict[str, Union[Optional[str], bool, int]]],
-            requester: int = 0, index: Optional[int] = None):
+    def add(self, track: TrackT, requester: int = 0, index: Optional[int] = None):
         """
         Adds a track to the queue.
 
@@ -221,7 +220,7 @@ class DefaultPlayer(BasePlayer):
             self.queue.insert(index, track)
 
     async def play(self,
-                   track: Optional[Union[AudioTrack, 'DeferredAudioTrack', Dict[str, Union[Optional[str], bool, int]]]] = None,
+                   track: Optional[TrackT] = None,
                    start_time: int = MISSING,
                    end_time: int = MISSING,
                    no_replace: bool = MISSING,
@@ -523,6 +522,20 @@ class DefaultPlayer(BasePlayer):
         self.filters[filter_name] = filter_instance
         await self._apply_filters()
 
+    @staticmethod
+    def _filter_name(_filter: Union[Type[FilterT], str]) -> str:
+        if isinstance(_filter, str):
+            name = _filter
+        elif isinstance(_filter, Filter):  # User passed an instance of.
+            name = type(_filter).__name__
+        else:
+            if not issubclass(_filter, Filter):
+                raise TypeError(f'Expected subclass of type Filter, not {_filter.__name__}')
+
+            name = _filter.__name__
+
+        return name.lower()
+
     def get_filter(self, _filter: Union[Type[FilterT], str]):
         """
         Returns the corresponding filter, if it's enabled.
@@ -545,17 +558,7 @@ class DefaultPlayer(BasePlayer):
         -------
         Optional[:class:`Filter`]
         """
-        if isinstance(_filter, str):
-            filter_name = _filter
-        elif isinstance(_filter, Filter):  # User passed an instance of.
-            filter_name = type(_filter).__name__
-        else:
-            if not issubclass(_filter, Filter):
-                raise TypeError(f'Expected subclass of type Filter, not {_filter.__name__}')
-
-            filter_name = _filter.__name__
-
-        return self.filters.get(filter_name.lower(), None)
+        return self.filters.get(self._filter_name(_filter), None)
 
     async def remove_filters(self, *filters: Union[Type[FilterT], str]):
         """|coro|
@@ -568,8 +571,16 @@ class DefaultPlayer(BasePlayer):
         filters: Union[Type[:class:`Filter`], :class:`str`]
             The filters to remove. Can be filter name, or filter class (**not** an instance of).
         """
+        size = len(self.filters)
+
         for fltr in filters:
-            await self.remove_filter(fltr)
+            filter_name = self._filter_name(fltr)
+
+            if filter_name in self.filters:
+                self.filters.pop(filter_name)
+
+        if len(self.filters) != size:
+            await self._apply_filters()
 
     async def remove_filter(self, _filter: Union[Type[FilterT], str]):
         """|coro|
@@ -589,20 +600,10 @@ class DefaultPlayer(BasePlayer):
         _filter: Union[Type[:class:`Filter`], :class:`str`]
             The filter name, or filter class (**not** an instance of, see above example), to remove.
         """
-        if isinstance(_filter, str):
-            filter_name = _filter
-        elif isinstance(_filter, Filter):  # User passed an instance of.
-            filter_name = type(_filter).__name__
-        else:
-            if not issubclass(_filter, Filter):
-                raise TypeError(f'Expected subclass of type Filter, not {_filter.__name__}')
+        filter_name = self._filter_name(_filter)
 
-            filter_name = _filter.__name__
-
-        fn_lowered = filter_name.lower()
-
-        if fn_lowered in self.filters:
-            self.filters.pop(fn_lowered)
+        if filter_name in self.filters:
+            self.filters.pop(filter_name)
             await self._apply_filters()
 
     async def clear_filters(self):
