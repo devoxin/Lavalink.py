@@ -1,9 +1,5 @@
-from lavalink.models import (DeferredAudioTrack, LoadResult, LoadType,
-                             PlaylistInfo, Source)
-
-
-class LoadError(Exception):  # We'll raise this if we have trouble loading our track.
-    pass
+from lavalink import (DeferredAudioTrack, LoadError, LoadResult, LoadType,
+                      PlaylistInfo, Source)
 
 
 class CustomAudioTrack(DeferredAudioTrack):
