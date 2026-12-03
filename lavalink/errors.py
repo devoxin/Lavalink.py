@@ -65,7 +65,7 @@ class RequestError(LavalinkError):
     status: :class:`int`
         The HTTP status code returned by the server.
     timestamp: :class:`int`
-        The epoch timestamp in milliseconds, at which the error occurred.
+        The server's error timestamp in milliseconds since the Unix epoch, or ``0`` if unavailable.
     error: :class:`str`
         The HTTP status code message.
     message: :class:`str`
@@ -80,13 +80,15 @@ class RequestError(LavalinkError):
     """
     __slots__ = ('node', 'status', 'timestamp', 'error', 'message', 'path', 'trace', 'params')
 
-    def __init__(self, node: 'Node', status: int, response: dict, params: Dict[str, Any]):
+    def __init__(self, node: 'Node', status: int, response: dict, params: Dict[str, Any], *,
+                 reason: Optional[str] = None, path: str = ''):
         self.node: Final['Node'] = node
         self.status: Final[int] = status
-        self.timestamp: Final[int] = response['timestamp']
-        self.error: Final[str] = response['error']
+        timestamp = response.get('timestamp')
+        self.timestamp: Final[int] = timestamp if isinstance(timestamp, int) and not isinstance(timestamp, bool) else 0
+        self.error: Final[str] = response.get('error') or reason or f'HTTP {status}'
         self.message: Final[str] = response.get('message', '')
-        self.path: Final[str] = response['path']
+        self.path: Final[str] = response.get('path') or path
         self.trace: Final[Optional[str]] = response.get('trace', None)
         self.params: Final[Dict[str, Any]] = params
         super().__init__(f'An error occurred during a request to the node ({self.message}): {self.error}')

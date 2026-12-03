@@ -481,11 +481,11 @@ class Transport:
 
                 try:
                     response = await res.json()
-                except aiohttp.ContentTypeError:
+                except (aiohttp.ContentTypeError, aiohttp.ClientPayloadError, ValueError):
                     response = {}
 
-                raise RequestError(node=self._node, status=res.status, response=response,
-                                   params=kwargs.get('params', {}))
+                raise RequestError(node=self._node, status=res.status, response=response if isinstance(response, dict) else {},
+                                   params=kwargs.get('params', {}), reason=res.reason, path=res.url.path)
         except (AuthenticationError, RequestError, asyncio.TimeoutError, aiohttp.ClientError):
             raise  # Pass the caught errors back to the caller in their 'original' form.
         except Exception as original:

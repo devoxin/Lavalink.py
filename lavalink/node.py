@@ -21,11 +21,13 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 """
-from asyncio import Task
+from asyncio import Task, TimeoutError as AsyncTimeoutError
 from collections import defaultdict
 from time import monotonic
 from typing import (TYPE_CHECKING, Any, Dict, Final, Optional, Sequence, Type, TypeVar,
                     Union, cast, overload)
+
+from aiohttp import ClientError as HTTPClientError
 
 from .abc import BasePlayer, Filter
 from .common import MISSING
@@ -156,7 +158,7 @@ class Node:
 
         try:
             await self.get_version()
-        except (AuthenticationError, ClientError, RequestError):
+        except (AuthenticationError, ClientError, RequestError, HTTPClientError, AsyncTimeoutError, OSError):
             return -1
 
         return (monotonic() - start) * 1000
