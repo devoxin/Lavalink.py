@@ -28,6 +28,10 @@ __all__ = (
 
 
 def read_utfm(utf_len: int, utf_bytes: bytes) -> str:
+    # fast path: skip decoding if the string is ascii only
+    if len(utf_bytes) == utf_len and utf_bytes.isascii():
+        return utf_bytes.decode('ascii')
+
     chars = []
     count = 0
 
