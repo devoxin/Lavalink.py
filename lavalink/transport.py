@@ -48,7 +48,7 @@ __all__ = (
 _log = logging.getLogger(__name__)
 
 CLOSE_TYPES = (
-    # aiohttp.WSMsgType.CLOSE,
+    aiohttp.WSMsgType.CLOSE,
     aiohttp.WSMsgType.CLOSING,
     aiohttp.WSMsgType.CLOSED
 )
