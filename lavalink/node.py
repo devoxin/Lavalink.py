@@ -556,7 +556,7 @@ class Node:
 
         if filters is not MISSING:
             if filters is not None:
-                if not isinstance(filters, list) or not all(isinstance(f, Filter) for f in filters):
+                if not isinstance(filters, (tuple, list)) or not all(isinstance(f, Filter) for f in filters):
                     raise ValueError('filters must be a list of Filter!')
 
                 serialized = defaultdict(dict)
