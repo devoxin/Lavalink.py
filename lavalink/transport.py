@@ -482,8 +482,15 @@ class Transport:
         else:
             request_url = f'{self.http_uri}/{path}'
 
-        _log.debug('[Node:%s] Sending request to Lavalink with the following parameters: method=%s, url=%s, params=%s, json=%s',
-                   self._node.name, method, request_url, kwargs.get('params', {}), kwargs.get('json', {}))
+        if _log.isEnabledFor(logging.DEBUG):
+            logged_json = kwargs.get('json', {})
+            voice = logged_json.get('voice') if isinstance(logged_json, dict) else None
+
+            if isinstance(voice, dict) and 'token' in voice:
+                logged_json = {**logged_json, 'voice': {**voice, 'token': '[REDACTED]'}}
+
+            _log.debug('[Node:%s] Sending request to Lavalink with the following parameters: method=%s, url=%s, params=%s, json=%s',
+                       self._node.name, method, request_url, kwargs.get('params', {}), logged_json)
 
         try:
             async with self._session.request(method=method, url=request_url,

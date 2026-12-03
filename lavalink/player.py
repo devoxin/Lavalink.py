@@ -683,6 +683,8 @@ class DefaultPlayer(BasePlayer):
             pass
 
         try:
+            # TODO: Maybe just dispatch all this in one go for performance and to avoid half-states.
+
             if self._voice_state:
                 await self._dispatch_voice_update()
 
