@@ -388,7 +388,7 @@ class Node:
                             encoded_track: Optional[str] = ...,
                             no_replace: bool = ...,
                             position: int = ...,
-                            end_time: int = ...,
+                            end_time: Optional[int] = ...,
                             volume: int = ...,
                             paused: bool = ...,
                             filters: Optional[Sequence[Filter]] = ...,
@@ -404,7 +404,7 @@ class Node:
                             identifier: str = ...,
                             no_replace: bool = ...,
                             position: int = ...,
-                            end_time: int = ...,
+                            end_time: Optional[int] = ...,
                             volume: int = ...,
                             paused: bool = ...,
                             filters: Optional[Sequence[Filter]] = ...,
@@ -419,7 +419,7 @@ class Node:
                             guild_id: Union[str, int],
                             no_replace: bool = ...,
                             position: int = ...,
-                            end_time: int = ...,
+                            end_time: Optional[int] = ...,
                             volume: int = ...,
                             paused: bool = ...,
                             filters: Optional[Sequence[Filter]] = ...,
@@ -434,7 +434,7 @@ class Node:
                             identifier: str = MISSING,
                             no_replace: bool = MISSING,
                             position: int = MISSING,
-                            end_time: int = MISSING,
+                            end_time: Optional[int] = MISSING,
                             volume: int = MISSING,
                             paused: bool = MISSING,
                             filters: Optional[Sequence[Filter]] = MISSING,
@@ -478,8 +478,9 @@ class Node:
             This parameter will only take effect when a track is provided.
         position: int
             The track position in milliseconds. This can be used to seek.
-        end_time: int
+        end_time: Optional[int]
             The position, in milliseconds, to end the track at.
+            ``None`` will reset any previously set end time.
         volume: int
             The new volume of the player. This must be within the range of 0 to 1000.
         paused: bool
@@ -536,8 +537,8 @@ class Node:
             json['position'] = position
 
         if end_time is not MISSING:
-            if not isinstance(end_time, int) or end_time <= 0:
-                raise ValueError('end_time must be an int, and greater than 0!')
+            if end_time is not None and not isinstance(end_time, int) or end_time <= 0:
+                raise ValueError('end_time must be None or an int greater than 0!')
 
             json['endTime'] = end_time
 
