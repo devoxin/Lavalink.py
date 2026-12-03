@@ -265,15 +265,15 @@ class Client(Generic[PlayerT]):
 
         for hook in hooks:
             unregister_events = events or getattr(hook, '_lavalink_events', None)
+            event_names = (event.__name__ for event in unregister_events) if unregister_events else ('Generic',)
 
-            try:
-                if not unregister_events:
-                    self._event_hooks['Generic'].remove(hook)
-                else:
-                    for event in unregister_events:
-                        self._event_hooks[event.__name__].remove(hook)
-            except ValueError:
-                pass
+            for event_name in event_names:
+                registered_hooks = self._event_hooks.get(event_name)
+                if registered_hooks:
+                    try:
+                        registered_hooks.remove(hook)
+                    except ValueError:
+                        pass
 
     def clear_event_hooks(self):
         """
