@@ -192,12 +192,10 @@ class NodeManager:
             return None
 
         endpoint = endpoint.replace('vip-', '')
+        available_regions = {node.region for node in self.available_nodes}
 
-        for key in self.regions:
-            if not any(n.region == key for n in self.available_nodes):
-                continue
-
-            if endpoint.startswith(self.regions[key]):
+        for key, prefixes in self.regions.items():
+            if key in available_regions and endpoint.startswith(prefixes):
                 return key
 
         return None
