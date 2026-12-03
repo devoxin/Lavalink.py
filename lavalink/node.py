@@ -537,7 +537,7 @@ class Node:
             json['position'] = position
 
         if end_time is not MISSING:
-            if end_time is not None and not isinstance(end_time, int) or end_time <= 0:
+            if end_time is not None and (not isinstance(end_time, int) or end_time <= 0):
                 raise ValueError('end_time must be None or an int greater than 0!')
 
             json['endTime'] = end_time
