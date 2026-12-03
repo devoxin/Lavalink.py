@@ -165,7 +165,6 @@ def format_bytes(length: float) -> str:
 
 def download(dl_url, path):
     res = requests.get(dl_url, stream=True, timeout=15)
-
     download_begin = round(monotonic() * 1000)
 
     def report_progress(cur, tot):
@@ -188,7 +187,7 @@ def download(dl_url, path):
         if cur >= tot:
             sys.stdout.write('\n')
 
-    def read_chunk(out, chunk_size=8192):
+    def read_chunks(out, chunk_size=8192):
         total_bytes = int(res.headers['Content-Length'].strip())
         current_bytes = 0
 
@@ -197,8 +196,12 @@ def download(dl_url, path):
             current_bytes += len(chunk)
             report_progress(min(current_bytes, total_bytes), total_bytes)
 
-    with open(path, 'wb') as out:
-        read_chunk(out)
+    tmp_path = f'{path}.tmp'
+
+    with open(tmp_path, 'wb') as out:
+        read_chunks(out)
+
+    os.replace(tmp_path, path)
 
 
 def select_release_unattended(non_draft: Sequence[Release], version_selector: str) -> Release:
