@@ -572,12 +572,11 @@ class DefaultPlayer(BasePlayer):
             The filters to remove. Can be filter name, or filter class (**not** an instance of).
         """
         size = len(self.filters)
+        filter_names = [self._filter_name(fltr) for fltr in filters]
 
-        for fltr in filters:
-            filter_name = self._filter_name(fltr)
-
-            if filter_name in self.filters:
-                self.filters.pop(filter_name)
+        for name in filter_names:
+            if name in self.filters:
+                self.filters.pop(name)
 
         if len(self.filters) != size:
             await self._apply_filters()
