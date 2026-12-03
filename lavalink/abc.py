@@ -242,6 +242,8 @@ class BasePlayer(ABC):
 
         if data['endpoint'] is not None:
             self._voice_state.update(endpoint=data['endpoint'])
+        else:
+            self._voice_state.pop('endpoint', None)
 
         if 'sessionId' not in self._voice_state:
             _log.debug('[Player:%s] Missing sessionId, event order could be unexpected or client ID is incorrect', self.guild_id)
