@@ -21,11 +21,12 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 """
-from asyncio import Task, TimeoutError as AsyncTimeoutError
+from asyncio import Task
+from asyncio import TimeoutError as AsyncTimeoutError
 from collections import defaultdict
 from time import monotonic
-from typing import (TYPE_CHECKING, Any, Dict, Final, Optional, Sequence, Type, TypeVar,
-                    Union, cast, overload)
+from typing import (TYPE_CHECKING, Any, Dict, Final, Optional, Sequence, Type,
+                    TypeVar, Union, cast, overload)
 
 from aiohttp import ClientError as HTTPClientError
 
@@ -36,7 +37,7 @@ from .server import (AudioTrack, LoadResult, RawInfo, RawPlayer,
                      RawPlayerVoiceState, RawRouteplanner, RawSession,
                      RawStats)
 from .stats import Stats
-from .transport import Transport
+from .transport import ConnectionState, Transport
 
 if TYPE_CHECKING:
     from .client import Client
@@ -96,8 +97,18 @@ class Node:
         """
         Returns whether the node has a websocket connection.
         The node could *probably* still be used for HTTP requests even without a WS connection.
+
+        .. deprecated:: 5.11.2
+            This is deprecated in favour of the more granular :attr:`state` property.
         """
-        return self._transport.ws_connected
+        return self.state == ConnectionState.READY
+
+    @property
+    def state(self) -> ConnectionState:
+        """
+        The current connection state of this node.
+        """
+        return self._transport.state
 
     @property
     def _original_players(self) -> Sequence[BasePlayer]:

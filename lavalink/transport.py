@@ -23,7 +23,9 @@ SOFTWARE.
 """
 import asyncio
 import logging
-from typing import TYPE_CHECKING, Any, Dict, Final, List, Optional, Set, Tuple, Union
+from enum import IntEnum
+from typing import (TYPE_CHECKING, Any, Dict, Final, List, Optional, Set,
+                    Tuple, Union)
 
 import aiohttp
 
@@ -42,6 +44,7 @@ if TYPE_CHECKING:
     from .node import Node
 
 __all__ = (
+    "ConnectionState",
     "Transport",
 )
 
@@ -56,9 +59,17 @@ MESSAGE_QUEUE_MAX_SIZE = 25
 LAVALINK_API_VERSION = 'v4'
 
 
+class ConnectionState(IntEnum):
+    """ Represents the state of the connection to Lavalink. """
+    DISCONNECTED = 0
+    CONNECTING = 1
+    CONNECTED = 2
+    READY = 3
+
+
 class Transport:
     """ The class responsible for handling connections to a Lavalink server. """
-    __slots__ = ('client', '_node', '_session', '_ws', '_message_queue', 'trace_requests',
+    __slots__ = ('client', '_node', '_state', '_session', '_ws', '_message_queue', 'trace_requests',
                  '_host', '_port', '_password', '_ssl', 'session_id', '_connection_task',
                  '_lifecycle_tasks', '_destroyed')
 
@@ -67,6 +78,7 @@ class Transport:
         self.client: Final['Client'] = node.client
         self._node: Final['Node'] = node
 
+        self._state = ConnectionState.DISCONNECTED
         self._session: Final[aiohttp.ClientSession] = self.client._session
         self._ws: Optional[aiohttp.ClientWebSocketResponse] = None
         self._message_queue: Final[List[Dict[str, Any]]] = []
@@ -102,6 +114,11 @@ class Transport:
     def ws_connected(self):
         """ Returns whether the websocket is connected to Lavalink. """
         return self._ws is not None and not self._ws.closed
+
+    @property
+    def state(self) -> ConnectionState:
+        """ Returns the current connection state of this transport. """
+        return self._state
 
     @property
     def http_uri(self) -> str:
@@ -186,6 +203,8 @@ class Transport:
 
             return headers
 
+        self._state = ConnectionState.CONNECTING
+
         _log.info('[Node:%s] Establishing WebSocket connection to Lavalink...', self._node.name)
 
         protocol = 'wss' if self._ssl else 'ws'
@@ -229,6 +248,7 @@ class Transport:
                     await asyncio.sleep(backoff.next())
                     continue
 
+                self._state = ConnectionState.CONNECTED
                 backoff.reset()
                 _log.info('[Node:%s] WebSocket connection established', self._node.name)
                 self.client._dispatch_event(NodeConnectedEvent(self._node))
@@ -237,6 +257,7 @@ class Transport:
 
                 await self._close_socket(socket)
 
+                self._state = ConnectionState.DISCONNECTED
                 _log.warning('[Node:%s] WebSocket disconnected with the following: code=%s reason=%s', self._node.name, close_code, close_reason)
                 asyncio.create_task(self._node.manager._handle_node_disconnect(self._node))
                 self.client._dispatch_event(NodeDisconnectedEvent(self._node, close_code, close_reason))
@@ -320,6 +341,7 @@ class Transport:
         op = data['op']  # pylint: disable=C0103
 
         if op == 'ready':
+            self._state = ConnectionState.READY
             self.session_id = data['sessionId']
             self.client._dispatch_event(NodeReadyEvent(self._node, data['sessionId'], data['resumed']))
             await self._node.manager._handle_node_ready(self._node)
