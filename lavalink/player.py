@@ -29,9 +29,9 @@ from typing import (TYPE_CHECKING, Any, Dict, List, Optional, Type,  # Literal
 
 from .abc import BasePlayer, DeferredAudioTrack
 from .common import MISSING, TrackT
-from .errors import ClientError, RequestError
+from .errors import ClientError, LoadError, RequestError
 from .events import (Event, NodeChangedEvent, PlayerErrorEvent, QueueEndEvent,
-                     TrackEndEvent, TrackStuckEvent)
+                     TrackEndEvent, TrackLoadFailedEvent, TrackStuckEvent)
 from .filters import Filter
 from .server import AudioTrack, RawPlayerState
 
@@ -677,31 +677,49 @@ class DefaultPlayer(BasePlayer):
 
         last_position = self.position
 
+        if not self._voice_state:
+            # no point moving a player that doesn't have a voice connection.
+            # Tracks that aren't polled for frames (responsibility of the voice connection)
+            # get cleaned up by Lavaplayer.
+            return await self.destroy()
+
         try:
             await old_node.destroy_player(self._internal_id)
         except (ClientError, RequestError):
             pass
 
         try:
-            # TODO: Maybe just dispatch all this in one go for performance and to avoid half-states.
-
-            if self._voice_state:
-                await self._dispatch_voice_update()
-
             if self.current:
                 playable_track = self.current.track
 
                 if isinstance(self.current, DeferredAudioTrack) and playable_track is None:
-                    playable_track = await self.current.load(self.client)
+                    try:
+                        playable_track = await self.current.load(self.client)
+                    except LoadError as error:
+                        return self.client._dispatch_event(PlayerErrorEvent(self, error))
+
+                    if playable_track is None:
+                        self.client._dispatch_event(TrackLoadFailedEvent(self, self.current, None))
+                        return
 
                 self._last_position = last_position  # Ensure that _last_position is correctly set, in case a node sends us bad data.
 
-                await self.node.update_player(guild_id=self._internal_id, encoded_track=playable_track, position=last_position,
-                                              paused=self.paused, volume=self.volume)
-                self._last_update = int(monotonic() * 1000)
+                extra = {}
 
-            if self.filters:
-                await self._apply_filters()
+                if self.filters:
+                    extra['filters'] = list(self.filters.values())
+
+                await self.node.update_player(
+                    guild_id=self._internal_id,
+                    encoded_track=playable_track,
+                    position=last_position,
+                    paused=self.paused,
+                    volume=self.volume,
+                    voice_state=self._voice_state,
+                    **extra
+                )
+
+                self._last_update = int(monotonic() * 1000)
 
             self.client._dispatch_event(NodeChangedEvent(self, old_node, node))
         finally:

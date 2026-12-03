@@ -29,7 +29,7 @@ from typing import (TYPE_CHECKING, Any, Dict, Final, Generic, Optional, Sequence
 from .common import MISSING, VoiceServerUpdateData, VoiceStateUpdateData
 from .errors import InvalidTrack, LoadError
 from .events import Event, TrackLoadFailedEvent
-from .server import AudioTrack, RawPlayer, RawPlayerState
+from .server import AudioTrack, RawPlayer, RawPlayerState, RawPlayerVoiceState
 
 if TYPE_CHECKING:
     from .client import Client
@@ -79,7 +79,7 @@ class BasePlayer(ABC):
         self._next: Optional[AudioTrack] = None
         self._internal_id: Final[str] = str(guild_id)
         self._original_node: Optional['Node'] = None  # This is used internally for failover.
-        self._voice_state = {}
+        self._voice_state: RawPlayerVoiceState = {}  # type: ignore
 
     @abstractmethod
     async def handle_event(self, event: Event):
@@ -212,9 +212,9 @@ class BasePlayer(ABC):
                 self.client._dispatch_event(TrackLoadFailedEvent(self, track, load_error))
                 return
 
-        if playable_track is None:  # This should only fire when a DeferredAudioTrack fails to yield a base64 track string.
-            self.client._dispatch_event(TrackLoadFailedEvent(self, track, None))  # type: ignore
-            return
+            if playable_track is None:
+                self.client._dispatch_event(TrackLoadFailedEvent(self, track, None))
+                return
 
         self._next = track
 
@@ -238,7 +238,10 @@ class BasePlayer(ABC):
         await self.client.player_manager.destroy(self.guild_id)
 
     async def _voice_server_update(self, data: VoiceServerUpdateData):
-        self._voice_state.update(endpoint=data['endpoint'], token=data['token'])
+        self._voice_state.update(token=data['token'])
+
+        if data['endpoint'] is not None:
+            self._voice_state.update(endpoint=data['endpoint'])
 
         if 'sessionId' not in self._voice_state:
             _log.debug('[Player:%s] Missing sessionId, event order could be unexpected or client ID is incorrect', self.guild_id)
@@ -250,7 +253,7 @@ class BasePlayer(ABC):
         self.channel_id = int(raw_channel_id) if raw_channel_id else None
 
         if not self.channel_id:  # We're disconnecting
-            self._voice_state.clear()
+            self._voice_state.clear()  # type: ignore
             return
 
         current_channel = self._voice_state.get('channelId')
