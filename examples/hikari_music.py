@@ -166,7 +166,7 @@ async def play(ctx: lightbulb.Context) -> None:
 
     embed = hikari.Embed()
 
-    if results.load_type == 'PLAYLIST_LOADED':
+    if results.load_type == lavalink.LoadType.PLAYLIST:
         tracks = results.tracks
 
         for track in tracks:
