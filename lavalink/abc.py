@@ -241,8 +241,7 @@ class BasePlayer(ABC):
         self._voice_state.update(endpoint=data['endpoint'], token=data['token'])
 
         if 'sessionId' not in self._voice_state:
-            # We should've received session_id from a VOICE_STATE_UPDATE before receiving a VOICE_SERVER_UPDATE.
-            _log.warning('[Player:%s] Missing sessionId, is the client User ID correct?', self.guild_id)
+            _log.debug('[Player:%s] Missing sessionId, event order could be unexpected or client ID is incorrect', self.guild_id)
 
         await self._dispatch_voice_update()
 
@@ -254,10 +253,17 @@ class BasePlayer(ABC):
             self._voice_state.clear()
             return
 
-        if data['session_id'] != self._voice_state.get('sessionId'):
-            self._voice_state.update(sessionId=data['session_id'],
-                                     channelId=str(raw_channel_id))
+        current_channel = self._voice_state.get('channelId')
+        current_session = self._voice_state.get('sessionId')
+        new_channel = str(raw_channel_id)
+        new_session = data.get('session_id') or current_session
 
+        self._voice_state.update(
+            sessionId=new_session,
+            channelId=new_channel  # never None here
+        )
+
+        if current_channel != new_channel or current_session != new_session:
             await self._dispatch_voice_update()
 
     async def _dispatch_voice_update(self):
