@@ -21,7 +21,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 """
-from typing import TYPE_CHECKING, Any, Dict, Literal, Optional, TypeAlias, TypedDict, Union
+from typing import TYPE_CHECKING, Any, Dict, Literal, Optional, TypedDict, Union
 
 if TYPE_CHECKING:
     from .server import AudioTrack
@@ -44,7 +44,7 @@ class _MissingObj:
 
 MISSING: Any = _MissingObj()
 
-TrackT: TypeAlias = Union['AudioTrack', Dict[str, Union[Optional[str], bool, int]]]
+TrackT = Union['AudioTrack', Dict[str, Union[Optional[str], bool, int]]]
 
 
 class VoiceStateUpdateData(TypedDict):

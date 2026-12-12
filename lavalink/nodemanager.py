@@ -21,11 +21,15 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 """
+import asyncio
 import logging
 from typing import TYPE_CHECKING, Any, Dict, Iterator, List, Optional, Sequence, Tuple
 
-from .errors import ClientError
+import aiohttp
+
+from .errors import AuthenticationError, ClientError, RequestError
 from .node import Node
+from .transport import ConnectionState
 
 if TYPE_CHECKING:
     from .client import Client
@@ -61,10 +65,11 @@ class NodeManager:
     regions: Dict[str, Tuple[str]]
         A mapping of continent -> Discord RTC regions.
     """
-    __slots__ = ('_player_queue', '_connect_back', 'client', 'nodes', 'regions')
+    __slots__ = ('_player_queue', '_lifecycle_lock', '_connect_back', 'client', 'nodes', 'regions')
 
     def __init__(self, client, regions: Optional[Dict[str, Tuple[str]]], connect_back: bool):
-        self._player_queue = []
+        self._player_queue: Dict[int, 'BasePlayer'] = {}
+        self._lifecycle_lock = asyncio.Lock()
         self._connect_back: bool = connect_back
         self.client: 'Client' = client
         self.nodes: List[Node] = []
@@ -230,21 +235,43 @@ class NodeManager:
         best_node = min(nodes, key=lambda node: node.penalty)
         return best_node
 
-    async def _handle_node_ready(self, node: Node):
-        player: 'BasePlayer'
+    async def _handle_node_ready(self, node: Node, session_id: str, resumed: bool):
+        async with self._lifecycle_lock:
+            if node.state != ConnectionState.READY or node.session_id != session_id:
+                return
 
-        for player in self._player_queue:
+            for player in node.players:
+                if player.node is not node or player._voice_destroyed:
+                    continue
+
+                try:
+                    await player._node_ready(resumed, self._player_queue.get(player.guild_id) is player)
+                except (AuthenticationError, ClientError, RequestError, aiohttp.ClientError, asyncio.TimeoutError, OSError):
+                    _log.exception('Could not restore player %d on node %s', player.guild_id, node.name)
+                self._player_queue.pop(player.guild_id, None)
+
+            for player in list(self._player_queue.values()):
+                if player.node.state != ConnectionState.READY:
+                    await self._move_player(player, node)
+
+            if self._connect_back:
+                for player in node._original_players:
+                    await self._move_player(player, node)
+
+    async def _move_player(self, player: 'BasePlayer', node: Node):
+        if player._voice_destroyed or player.node is node or node.state != ConnectionState.READY:
+            return
+
+        old_node = player.node
+        try:
             await player.change_node(node)
-            last_node = player._original_node or player.node
-            last_node_name = last_node.name if last_node else '[no node]'
-            _log.debug('Moved player %d from node \'%s\' to node \'%s\'', player.guild_id, last_node_name, node.name)
-
-        if self._connect_back:
-            for player in node._original_players:
-                await player.change_node(node)
-                player._original_node = None
-
-        self._player_queue.clear()
+        except (AuthenticationError, ClientError, RequestError, aiohttp.ClientError, asyncio.TimeoutError, OSError):
+            _log.exception('Could not move player %d from node %s to node %s', player.guild_id, old_node.name, node.name)
+        finally:
+            if not player._voice_destroyed and player.node is node:
+                self._player_queue.pop(player.guild_id, None)
+                if self._connect_back:
+                    player._original_node = None if player._original_node is node else player._original_node or old_node
 
     async def _handle_node_disconnect(self, node: Node):
         """|coro|
@@ -256,26 +283,21 @@ class NodeManager:
         node: :class:`Node`
             The node that has disconnected.
         """
-        for player in node.players:
-            try:
-                await player.node_unavailable()
-            except:  # noqa: E722 pylint: disable=bare-except
-                _log.exception('An error occurred whilst calling player.node_unavailable()')
+        async with self._lifecycle_lock:
+            for player in node.players:
+                try:
+                    await player.node_unavailable()
+                except Exception:  # pylint: disable=broad-exception-caught
+                    _log.exception('An error occurred whilst calling player.node_unavailable()')
 
-        best_node = self.find_ideal_node(node.region, exclude=[node])  # Don't use the node these players are moving from.
+                if not player._voice_destroyed and player.node is node:
+                    self._player_queue[player.guild_id] = player
 
-        if not best_node:
-            self._player_queue.extend(node.players)
-            _log.warning('Unable to move players, no available nodes! Waiting for a node to become available.')
-            return
+            # A ready frame may have arrived while handling the disconnection.
+            if node.state == ConnectionState.READY:
+                return
 
-        # TODO: This may need reinvestigating to make it more robust with the lack of WS requirement.
-        # i.e. we need a way to determine whether nodes are "reachable".
-        for player in node.players:
-            try:
-                await player.change_node(best_node)
-
-                if self._connect_back:
-                    player._original_node = node
-            except ClientError:
-                _log.error('Failed to move player %d from node \'%s\' to new node \'%s\'', player.guild_id, node.name, best_node.name)
+            best_node = self.find_ideal_node(node.region, exclude=[node])
+            if best_node is not None:
+                for player in node.players:
+                    await self._move_player(player, best_node)

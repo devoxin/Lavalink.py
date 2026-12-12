@@ -573,7 +573,7 @@ class Node:
             if not isinstance(voice_state, dict):
                 raise ValueError('voice_state must be a dict!')
 
-            json['voice'] = voice_state
+            json['voice'] = voice_state.copy()
 
         if not json:
             return None

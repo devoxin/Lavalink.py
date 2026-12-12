@@ -55,7 +55,7 @@ async def voice_server_update(event: hikari.VoiceServerUpdateEvent) -> None:
         't': 'VOICE_SERVER_UPDATE',
         'd': {
             'guild_id': event.guild_id,
-            'endpoint': event.endpoint[6:],  # get rid of wss://
+            'endpoint': event.raw_endpoint,
             'token': event.token,
         }
     }
@@ -85,7 +85,8 @@ async def _join(ctx: lightbulb.Context):
         return
 
     channel_id = voice_state[0].channel_id  # channel user is connected to
-    plugin.bot.d.lavalink.player_manager.create(guild_id=ctx.guild_id)
+    player = plugin.bot.d.lavalink.player_manager.create(guild_id=ctx.guild_id)
+    player.prepare_voice_update(channel_id)
     await plugin.bot.update_voice_state(ctx.guild_id, channel_id, self_deaf=True)
     
     return channel_id
@@ -125,7 +126,7 @@ async def leave(ctx: lightbulb.Context) -> None:
 
     player.queue.clear()  # clear queue
     await player.stop()  # stop player
-    player.channel_id = None  # update the channel_id of the player to None
+    player.prepare_voice_update(None)
     await plugin.bot.update_voice_state(ctx.guild_id, None)
     await ctx.respond('Disconnected')
     

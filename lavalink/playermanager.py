@@ -21,9 +21,11 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 """
+import asyncio
 import logging
 from typing import (TYPE_CHECKING, Callable, Dict, Final, Generic, Iterator, Optional, Sequence,
                     Tuple, Type, TypeVar, Union, overload)
+from weakref import WeakValueDictionary
 
 from .errors import ClientError, RequestError
 from .node import Node
@@ -58,7 +60,7 @@ class PlayerManager(Generic[PlayerT]):
     players: Dict[int, :class:`BasePlayer`]
         Cache of all the players that Lavalink has created.
     """
-    __slots__ = ('client', '_player_cls', 'players')
+    __slots__ = ('client', '_player_cls', 'players', '_voice_locks')
 
     def __init__(self, client, player: Type[PlayerT]):
         if not issubclass(player, BasePlayer):
@@ -67,6 +69,7 @@ class PlayerManager(Generic[PlayerT]):
         self.client: Final['Client'] = client
         self._player_cls: Final[Type[PlayerT]] = player
         self.players: Final[Dict[int, PlayerT]] = {}
+        self._voice_locks: WeakValueDictionary[int, asyncio.Lock] = WeakValueDictionary()
 
     def __len__(self) -> int:
         return len(self.players)
@@ -125,9 +128,13 @@ class PlayerManager(Generic[PlayerT]):
         guild_id: :class:`int`
             The player to remove from cache.
         """
-        if guild_id in self.players:
-            player = self.players.pop(guild_id)
-            player.cleanup()
+        player = self.players.pop(guild_id, None)
+        if player is not None:
+            try:
+                player.cleanup()
+            finally:
+                player._close_voice_state()
+                self.client.node_manager._player_queue.pop(guild_id, None)
 
     @overload
     def create(self,
@@ -255,6 +262,8 @@ class PlayerManager(Generic[PlayerT]):
 
         id_int = int(guild_id)
         player = cls(id_int, best_node)
+        # A previous player for this guild may still be completing a PATCH or DELETE.
+        player._voice_lock = self._voice_locks.setdefault(id_int, player._voice_lock)
         self.players[id_int] = player  # type: ignore
         _log.debug('Created player with GuildId %d on node \'%s\'', id_int, best_node.name)
         return player
@@ -276,17 +285,22 @@ class PlayerManager(Generic[PlayerT]):
         guild_id: int
             The guild_id associated with the player to remove.
         """
-        if guild_id in self.players:
-            player = self.players.pop(guild_id)
-            player.cleanup()
-
-            if player.node:
-                await player.node.destroy_player(player._internal_id)
+        player = self.players.get(guild_id)
+        if player is not None:
+            self.remove(guild_id)
+            async with player._voice_lock:
+                if player.node is not None:
+                    await player.node.destroy_player(player._internal_id)
 
             _log.debug('Destroyed player with GuildId %d on node \'%s\'', guild_id, player.node.name if player.node else 'UNASSIGNED')
         else:
-            for node in self.client.node_manager:
-                try:
-                    await node.destroy_player(guild_id)
-                except RequestError:  # Should never happen anyway
-                    pass
+            lock = self._voice_locks.setdefault(guild_id, asyncio.Lock())
+            async with lock:
+                if guild_id in self.players:
+                    return
+
+                for node in self.client.node_manager:
+                    try:
+                        await node.destroy_player(guild_id)
+                    except RequestError:  # Should never happen anyway
+                        pass

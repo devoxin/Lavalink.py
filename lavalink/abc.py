@@ -21,15 +21,18 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 """
+import asyncio
 import logging
 from abc import ABC, abstractmethod
 from typing import (TYPE_CHECKING, Any, Dict, Final, Generic, Optional, Sequence,
-                    TypeVar, Union, cast)
+                    Tuple, TypeVar, Union, cast)
+from urllib.parse import urlsplit
 
 from .common import MISSING, VoiceServerUpdateData, VoiceStateUpdateData
-from .errors import InvalidTrack, LoadError
+from .errors import InvalidTrack, LoadError, RequestError
 from .events import Event, TrackLoadFailedEvent
 from .server import AudioTrack, RawPlayer, RawPlayerState, RawPlayerVoiceState
+from .transport import ConnectionState
 
 if TYPE_CHECKING:
     from .client import Client
@@ -46,6 +49,20 @@ __all__ = (
 _log = logging.getLogger(__name__)
 
 FilterValueT = TypeVar('FilterValueT', Dict[str, Any], Sequence[float], Sequence[int], float)
+_VOICE_FIELDS = frozenset(('sessionId', 'channelId', 'token', 'endpoint'))
+
+
+def _valid_voice_endpoint(endpoint: Optional[str]) -> bool:
+    if not isinstance(endpoint, str) or not endpoint or any(char.isspace() or char in '#\\' for char in endpoint):
+        return False
+
+    try:
+        address = urlsplit(f'//{endpoint}')
+        port = address.port
+    except ValueError:
+        return False
+
+    return bool(address.hostname and address.username is None and not address.netloc.endswith(':') and port != 0)
 
 
 class BasePlayer(ABC):
@@ -67,7 +84,8 @@ class BasePlayer(ABC):
         The currently playing track.
     """
     __slots__ = ('client', 'guild_id', 'node', 'channel_id', 'current', '_next', '_internal_id',
-                 '_original_node', '_voice_state')
+                 '_original_node', '_voice_state', '_voice_lock', '_voice_revision', '_voice_attempt',
+                 '_voice_sent', '_voice_invalid', '_voice_left', '_voice_leaving', '_expected_voice_channel', '_voice_destroyed')
 
     def __init__(self, guild_id: int, node: 'Node'):
         self.client: Final['Client'] = node.manager.client
@@ -79,7 +97,16 @@ class BasePlayer(ABC):
         self._next: Optional[AudioTrack] = None
         self._internal_id: Final[str] = str(guild_id)
         self._original_node: Optional['Node'] = None  # This is used internally for failover.
-        self._voice_state: RawPlayerVoiceState = {}  # type: ignore
+        self._voice_state: Dict[str, str] = {}
+        self._voice_lock = asyncio.Lock()
+        self._voice_revision = 0
+        self._voice_attempt: Optional[Tuple['Node', str]] = None
+        self._voice_sent: Optional[Tuple['Node', str, int]] = None
+        self._voice_invalid = False
+        self._voice_left = False
+        self._voice_leaving = False
+        self._expected_voice_channel: Optional[int] = None
+        self._voice_destroyed = False
 
     @abstractmethod
     async def handle_event(self, event: Event):
@@ -237,47 +264,148 @@ class BasePlayer(ABC):
         """
         await self.client.player_manager.destroy(self.guild_id)
 
+    def prepare_voice_update(self, channel_id: Optional[int]) -> None:
+        """Call before asking Discord to join, move to or leave a voice channel.
+
+        This lets either Gateway event arrive first without using credentials from
+        the previous channel. Pass ``None`` before requesting a leave. For a rejoin
+        to the same channel, wait for the bot's disconnected voice state first.
+        """
+        if self._voice_destroyed or (channel_id is not None and channel_id == self.channel_id):
+            return
+
+        self._clear_voice_state()
+        self._expected_voice_channel = channel_id
+        self._voice_leaving = channel_id is None
+
+    def _clear_voice_state(self):
+        self._voice_state.clear()
+        self._voice_revision += 1
+        self._voice_attempt = None
+        self._voice_sent = None
+        self._voice_invalid = False
+        self._voice_leaving = False
+        self._expected_voice_channel = None
+
+    def _close_voice_state(self):
+        self._voice_destroyed = True
+        self.channel_id = None
+        self._clear_voice_state()
+
+    def _invalidate_voice_session(self, node: 'Node'):
+        if self._voice_attempt != (node, node.session_id):
+            return
+
+        self._voice_invalid = True
+        self._voice_state.pop('endpoint', None)
+        self._voice_state.pop('token', None)
+        self._voice_revision += 1
+        self._voice_sent = None
+        self._voice_attempt = None
+        _log.debug('[Player:%s] Discord voice session invalidated by close code 4006', self.guild_id)
+
     async def _voice_server_update(self, data: VoiceServerUpdateData):
-        self._voice_state.update(token=data['token'])
+        if self._voice_destroyed or self._voice_invalid or self._voice_leaving:
+            return
 
-        if data['endpoint'] is not None:
-            self._voice_state.update(endpoint=data['endpoint'])
-        else:
+        if self._voice_left and self._expected_voice_channel is None:
+            return
+
+        endpoint = data['endpoint']
+        token = data['token']
+        if endpoint is None or not _valid_voice_endpoint(endpoint) or not isinstance(token, str) or not token.strip():
+            # Discord sends a null endpoint while reallocating a voice server.
             self._voice_state.pop('endpoint', None)
+            self._voice_state.pop('token', None)
+            self._voice_revision += 1
+            return
 
-        if 'sessionId' not in self._voice_state:
-            _log.debug('[Player:%s] Missing sessionId, event order could be unexpected or client ID is incorrect', self.guild_id)
+        if (endpoint, token) != (self._voice_state.get('endpoint'), self._voice_state.get('token')):
+            self._voice_state.update(endpoint=endpoint, token=token)
+            self._voice_revision += 1
 
         await self._dispatch_voice_update()
 
     async def _voice_state_update(self, data: VoiceStateUpdateData):
-        raw_channel_id = data['channel_id']
-        self.channel_id = int(raw_channel_id) if raw_channel_id else None
-
-        if not self.channel_id:  # We're disconnecting
-            self._voice_state.clear()  # type: ignore
+        if self._voice_destroyed:
             return
 
+        raw_channel_id = data['channel_id']
+        if not raw_channel_id:
+            self.channel_id = None
+            self._clear_voice_state()
+            self._voice_left = True
+            return
+
+        channel_id = int(raw_channel_id)
+        if self._voice_leaving or (self._expected_voice_channel is not None and channel_id != self._expected_voice_channel):
+            return
+
+        self.channel_id = channel_id
+        self._voice_left = False
+        session_id = data.get('session_id')
         current_channel = self._voice_state.get('channelId')
         current_session = self._voice_state.get('sessionId')
-        new_channel = str(raw_channel_id)
-        new_session = data.get('session_id') or current_session
+        channel = str(channel_id)
 
-        self._voice_state.update(
-            sessionId=new_session,
-            channelId=new_channel  # never None here
-        )
+        if not isinstance(session_id, str) or not session_id.strip():
+            # Keep the 4006 fence until a valid state establishes a new binding.
+            if not self._voice_invalid:
+                expected_channel = self._expected_voice_channel
+                self._clear_voice_state()
+                self._expected_voice_channel = expected_channel
+            return
 
-        if current_channel != new_channel or current_session != new_session:
-            await self._dispatch_voice_update()
+        if current_channel is not None and (current_channel != channel or current_session != session_id):
+            self._clear_voice_state()
+
+        self._expected_voice_channel = None
+        self._voice_state.update(channelId=channel, sessionId=session_id)
+        await self._dispatch_voice_update()
 
     async def _dispatch_voice_update(self):
-        if {'sessionId', 'endpoint', 'token', 'channelId'} == self._voice_state.keys():
-            # Endpoint can be 'None' when the voice server has gone away and a new one is trying
-            # to be allocated. We shouldn't dispatch a voice state update in this case, as Lavalink
-            # expects all fields to be non-null.
-            if self._voice_state.get('endpoint', None) is not None:
-                await self.node.update_player(guild_id=self._internal_id, voice_state=self._voice_state)  # type: ignore
+        if not _VOICE_FIELDS.issubset(self._voice_state):
+            return
+
+        # Gateway callbacks update the pending state before waiting for HTTP.
+        # Read it again under the lock so queued callbacks send only the latest snapshot.
+        async with self._voice_lock:
+            await self._update_node_voice()
+
+    async def _update_node_voice(self, **options):
+        """Send the latest complete state. The caller holds the voice lock."""
+        node = self.node
+        session_id = node.session_id
+        if self._voice_destroyed or not session_id:
+            return
+        if node.state != ConnectionState.READY and node._transport._connection_task is not None:
+            return
+
+        sent = (node, session_id, self._voice_revision)
+        if self._voice_sent != sent and _VOICE_FIELDS.issubset(self._voice_state):
+            options['voice_state'] = cast(RawPlayerVoiceState, self._voice_state.copy())
+            attempt = (node, session_id)
+            self._voice_attempt = attempt
+            try:
+                await node.update_player(guild_id=self._internal_id, **options)
+            except RequestError as error:
+                close = 'voice connection failed: gateway closed during handshake: 4006'
+                message = error.message
+                if (self._voice_attempt is attempt and error.status == 500 and isinstance(message, str)
+                        and (message == close or message.startswith(close + ' '))):
+                    self._invalidate_voice_session(node)
+                raise
+
+            if self._voice_attempt is attempt:
+                self._voice_sent = sent
+        elif options:
+            await node.update_player(guild_id=self._internal_id, **options)
+
+    async def _node_ready(self, resumed: bool, was_unavailable: bool):
+        if not resumed and was_unavailable:
+            await self.change_node(self.node)
+        else:
+            await self._dispatch_voice_update()
 
     @abstractmethod
     async def node_unavailable(self):
