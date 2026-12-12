@@ -21,15 +21,18 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 """
+import asyncio
 import logging
 from random import randrange
 from time import monotonic
 from typing import (TYPE_CHECKING, Any, Dict, List, Optional, Type,  # Literal
                     TypeVar, Union)
 
+import aiohttp
+
 from .abc import BasePlayer, DeferredAudioTrack
 from .common import MISSING, TrackT
-from .errors import ClientError, LoadError, RequestError
+from .errors import AuthenticationError, ClientError, LoadError, RequestError
 from .events import (Event, NodeChangedEvent, PlayerErrorEvent, QueueEndEvent,
                      TrackEndEvent, TrackLoadFailedEvent, TrackStuckEvent)
 from .filters import Filter
@@ -662,6 +665,13 @@ class DefaultPlayer(BasePlayer):
         self._last_position = self.position
         self._internal_pause = True
 
+    async def _node_ready(self, resumed: bool, was_unavailable: bool):
+        if resumed and self._internal_pause:
+            self._last_update = int(monotonic() * 1000)
+            self._internal_pause = False
+
+        await super()._node_ready(resumed, was_unavailable)
+
     async def change_node(self, node: 'Node'):
         """|coro|
 
@@ -672,58 +682,54 @@ class DefaultPlayer(BasePlayer):
         node: :class:`Node`
             The node the player is changed to.
         """
-        old_node = self.node
-        self.node = node
+        track = self.current
+        playable_track = track.track if track else None
+        if isinstance(track, DeferredAudioTrack) and playable_track is None:
+            try:
+                playable_track = await track.load(self.client)
+            except LoadError as error:
+                self.client._dispatch_event(PlayerErrorEvent(self, error))
+            else:
+                if playable_track is None:
+                    self.client._dispatch_event(TrackLoadFailedEvent(self, track, None))
 
-        last_position = self.position
+        async with self._voice_lock:
+            if self._voice_destroyed:
+                return
 
-        if not self._voice_state:
-            # no point moving a player that doesn't have a voice connection.
-            # Tracks that aren't polled for frames (responsibility of the voice connection)
-            # get cleaned up by Lavaplayer.
-            return await self.destroy()
-
-        try:
-            await old_node.destroy_player(self._internal_id)
-        except (ClientError, RequestError):
-            pass
-
-        try:
-            if self.current:
-                playable_track = self.current.track
-
-                if isinstance(self.current, DeferredAudioTrack) and playable_track is None:
-                    try:
-                        playable_track = await self.current.load(self.client)
-                    except LoadError as error:
-                        return self.client._dispatch_event(PlayerErrorEvent(self, error))
-
-                    if playable_track is None:
-                        self.client._dispatch_event(TrackLoadFailedEvent(self, self.current, None))
+            old_node = self.node
+            last_position = self.position
+            try:
+                if old_node != node:
+                    self.node = node
+                    self._voice_sent = None
+                    self._voice_attempt = None
+                    await self._delete_migrated_player(old_node)
+                    if self._voice_destroyed:
                         return
 
-                self._last_position = last_position  # Ensure that _last_position is correctly set, in case a node sends us bad data.
+                options = {}
+                if playable_track is not None and self.current is track and self.channel_id is not None:
+                    self._last_position = last_position
+                    options.update(encoded_track=playable_track, position=last_position, paused=self.paused, volume=self.volume)
+                    if self.filters:
+                        options['filters'] = list(self.filters.values())
 
-                extra = {}
-
-                if self.filters:
-                    extra['filters'] = list(self.filters.values())
-
-                await self.node.update_player(
-                    guild_id=self._internal_id,
-                    encoded_track=playable_track,
-                    position=last_position,
-                    paused=self.paused,
-                    volume=self.volume,
-                    voice_state=self._voice_state,
-                    **extra
-                )
-
+                await self._update_node_voice(**options)
                 self._last_update = int(monotonic() * 1000)
+                if old_node != node:
+                    self.client._dispatch_event(NodeChangedEvent(self, old_node, node))
+            finally:
+                self._internal_pause = False
 
-            self.client._dispatch_event(NodeChangedEvent(self, old_node, node))
-        finally:
-            self._internal_pause = False
+    async def _delete_migrated_player(self, node: 'Node'):
+        try:
+            await node.destroy_player(self._internal_id)
+        except RequestError as error:
+            if error.status != 404:
+                _log.warning('[Node:%s] Could not delete migrated player %d (HTTP %d)', node.name, self.guild_id, error.status)
+        except (AuthenticationError, ClientError, aiohttp.ClientError, asyncio.TimeoutError, OSError) as error:
+            _log.warning('[Node:%s] Could not delete migrated player %d (%s)', node.name, self.guild_id, type(error).__name__)
 
     def __repr__(self):
         return f'<DefaultPlayer volume={self.volume} current={self.current}>'

@@ -1,4 +1,5 @@
 import sys
+import unittest
 from io import StringIO
 
 import pylint.lint as pylint
@@ -37,10 +38,12 @@ def test_pylint():
 
 
 if __name__ == '__main__':
+    suite = unittest.defaultTestLoader.discover('tests')
+    unit_failed = not unittest.TextTestRunner(verbosity=2).run(suite).wasSuccessful()
     print('-- flake8 test --')
     flake_failed = test_flake8()
     print('-- pylint test --')
     pylint_failed = test_pylint()
 
-    if flake_failed or pylint_failed:
+    if unit_failed or flake_failed or pylint_failed:
         sys.exit(1)

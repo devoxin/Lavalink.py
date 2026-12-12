@@ -327,8 +327,8 @@ class WebSocketClosedEvent(Event):
     happen for various reasons, an example being when a channel is deleted.
 
     Refer to the `Discord Developer docs <https://discord.com/developers/docs/topics/opcodes-and-status-codes#voice-voice-close-event-codes>`_
-    for a list of close codes and what they mean. This event primarily exists for debug purposes,
-    and no special handling of voice connections should take place unless it is absolutely necessary.
+    for a list of close codes and what they mean. Code 4006 requires establishing a new voice
+    connection through the bot's Discord Gateway.
 
     Attributes
     ----------

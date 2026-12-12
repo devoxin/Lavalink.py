@@ -55,12 +55,8 @@ class LavalinkVoiceClient(discord.VoiceProtocol):
 
     async def on_voice_state_update(self, data):
         channel_id = data['channel_id']
-
-        if not channel_id:
-            await self._destroy()
-            return
-
-        self.channel = self.client.get_channel(int(channel_id))
+        if channel_id is not None:
+            self.channel = self.client.get_channel(int(channel_id)) or self.channel
 
         # the data needs to be transformed before being handed down to
         # voice_update_handler
@@ -70,6 +66,8 @@ class LavalinkVoiceClient(discord.VoiceProtocol):
         }
 
         await self.lavalink.voice_update_handler(lavalink_data)
+        if channel_id is None:
+            await self._destroy()
 
     async def connect(self, *, timeout: float, reconnect: bool, self_deaf: bool = False, self_mute: bool = False) -> None:
         """
@@ -77,27 +75,31 @@ class LavalinkVoiceClient(discord.VoiceProtocol):
         if it doesn't exist yet.
         """
         # ensure there is a player_manager when creating a new voice_client
-        self.lavalink.player_manager.create(guild_id=self.channel.guild.id)
+        player = self.lavalink.player_manager.create(guild_id=self.guild_id)
+        player.prepare_voice_update(self.channel.id)
         await self.channel.guild.change_voice_state(channel=self.channel, self_mute=self_mute, self_deaf=self_deaf)
+
+    async def move_to(self, channel: discord.abc.Connectable) -> None:
+        player = self.lavalink.player_manager.get(self.guild_id)
+        if player is not None:
+            player.prepare_voice_update(channel.id)
+        await self.channel.guild.change_voice_state(channel=channel)
 
     async def disconnect(self, *, force: bool = False) -> None:
         """
         Handles the disconnect.
         Cleans up running player and leaves the voice client.
         """
-        player = self.lavalink.player_manager.get(self.channel.guild.id)
+        player = self.lavalink.player_manager.get(self.guild_id)
 
         # no need to disconnect if we are not connected
-        if not force and not player.is_connected:
+        if not force and (player is None or not player.is_connected):
             return
 
         # None means disconnect
+        if player is not None:
+            player.prepare_voice_update(None)
         await self.channel.guild.change_voice_state(channel=None)
-
-        # update the channel_id of the player to None
-        # this must be done because the on_voice_state_update that would set channel_id
-        # to None doesn't get dispatched after the disconnect
-        player.channel_id = None
         await self._destroy()
 
     async def _destroy(self):

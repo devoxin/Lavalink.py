@@ -27,9 +27,8 @@ import logging
 import random
 import traceback
 from collections import defaultdict
-from collections.abc import Awaitable
 from inspect import getmembers, ismethod
-from typing import (Any, Callable, Dict, Final, Generic, Optional, Sequence,
+from typing import (Any, Awaitable, Callable, Dict, Final, Generic, Optional, Sequence,
                     Set, Tuple, Type, TypeVar, Union)
 
 import aiohttp
@@ -168,6 +167,10 @@ class Client(Generic[PlayerT]):
 
         Closes all active connections and frees any resources in use.
         """
+        for player in self.player_manager.values():
+            player._close_voice_state()
+
+        self.node_manager._player_queue.clear()
         for node in self.node_manager:
             await node.destroy()
 
@@ -513,6 +516,10 @@ class Client(Generic[PlayerT]):
         This function intercepts websocket data from your Discord library and
         forwards the relevant information on to Lavalink, which is used to
         establish a websocket connection and send audio packets to Discord.
+
+        Forward dispatches in their Gateway order. Before sending a join, move
+        or leave request to Discord, call :meth:`BasePlayer.prepare_voice_update`
+        on the relevant player to mark the connection change.
 
         Example
         -------

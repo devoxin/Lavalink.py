@@ -24,8 +24,8 @@ SOFTWARE.
 import asyncio
 import logging
 from enum import IntEnum
-from typing import (TYPE_CHECKING, Any, Dict, Final, List, Optional, Set,
-                    Tuple, Union)
+from typing import (TYPE_CHECKING, Any, Coroutine, Dict, Final, List, Optional,
+                    Set, Tuple, Union)
 
 import aiohttp
 
@@ -85,7 +85,7 @@ class Transport:
         self.trace_requests: bool = self.client._request_tracebacks
 
         if host.startswith(("https://", "wss://")):
-            _log.debug("[Node:%s] Host prefixed with secure protocol, implicitly using SSL.")
+            _log.debug("Node host prefixed with secure protocol, implicitly using SSL.")
             ssl = True
 
         for prefix in ("http://", "https://", "ws://", "wss://"):
@@ -151,15 +151,19 @@ class Transport:
         socket = self._ws
         self._ws = None
 
-        await self._close_socket(socket, code)
+        if reconnect:
+            await self._close_socket(socket, code)
+            return
 
-        if reconnect is False:
-            # Cancel any existing connection task, if there is one, to prevent it from trying to reconnect after we've explicitly said not to.
-            connection_task = self._connection_task
-
-            if connection_task is not None and not connection_task.done():
-                self._connection_task = None
-                connection_task.cancel()
+        connection_task = self._connection_task
+        if connection_task is not None and connection_task is not asyncio.current_task() and not connection_task.done():
+            connection_task.cancel()
+            await self._close_socket(socket, code)
+            await asyncio.gather(connection_task, return_exceptions=True)
+        else:
+            await self._close_socket(socket, code)
+        self._connection_task = None
+        self._state = ConnectionState.DISCONNECTED
 
     def connect(self) -> asyncio.Task:
         """ Attempts to establish a connection to Lavalink. """
@@ -180,6 +184,15 @@ class Transport:
         """
         self._destroyed.set()
         await self.close(reconnect=False)
+        tasks = [task for task in self._lifecycle_tasks if task is not asyncio.current_task()]
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+    def _schedule(self, coro: Coroutine):
+        task = asyncio.create_task(coro)
+        self._lifecycle_tasks.add(task)
+        task.add_done_callback(self._lifecycle_tasks.discard)
 
     async def _connect(self):  # pylint: disable=too-many-statements
         if self.destroyed:
@@ -249,25 +262,36 @@ class Transport:
                     continue
 
                 self._state = ConnectionState.CONNECTED
-                backoff.reset()
                 _log.info('[Node:%s] WebSocket connection established', self._node.name)
                 self.client._dispatch_event(NodeConnectedEvent(self._node))
-                asyncio.create_task(self._dispatch_message_queue())
+                self._schedule(self._dispatch_message_queue())
                 close_code, close_reason, cancelled = await self._listen(socket)
 
                 await self._close_socket(socket)
+                if self._ws is socket:
+                    self._ws = None
 
+                was_ready = self._state == ConnectionState.READY
                 self._state = ConnectionState.DISCONNECTED
-                _log.warning('[Node:%s] WebSocket disconnected with the following: code=%s reason=%s', self._node.name, close_code, close_reason)
-                asyncio.create_task(self._node.manager._handle_node_disconnect(self._node))
+                if not self.destroyed:
+                    _log.warning('[Node:%s] WebSocket disconnected with code=%s', self._node.name, close_code)
+                    self._schedule(self._node.manager._handle_node_disconnect(self._node))
                 self.client._dispatch_event(NodeDisconnectedEvent(self._node, close_code, close_reason))
 
                 if cancelled:
                     break
+
+                if was_ready:
+                    backoff.reset()
+                elif not self.destroyed:
+                    await asyncio.sleep(backoff.next())
         except asyncio.CancelledError:
             pass
         finally:
             await self._close_socket(socket)
+            if self._ws is socket:
+                self._ws = None
+            self._state = ConnectionState.DISCONNECTED
 
     async def _dispatch_message_queue(self):
         """ Dispatches all messages in the message queue. """
@@ -279,8 +303,8 @@ class Transport:
 
         self._message_queue.clear()
 
-    async def _listen(self, socket: aiohttp.ClientWebSocketResponse) -> Tuple[Optional[aiohttp.WSCloseCode], Optional[str], bool]:
-        close_code: Optional[aiohttp.WSCloseCode] = None
+    async def _listen(self, socket: aiohttp.ClientWebSocketResponse) -> Tuple[Optional[int], Optional[str], bool]:
+        close_code: Optional[int] = None
         close_reason: Optional[str] = 'Closed without close frame (improper closure)'
         cancelled = False
 
@@ -300,26 +324,21 @@ class Transport:
                     break
 
                 if msg.type == aiohttp.WSMsgType.TEXT and msg.data is not None:
-                    _log.debug('[Node:%s] Received WebSocket message: %s', self._node.name, msg.data)
-                    task = asyncio.create_task(self._handle_message_safe(msg))
-                    self._lifecycle_tasks.add(task)
-                    task.add_done_callback(self._lifecycle_tasks.discard)
+                    self._schedule(self._handle_message_safe(msg, socket))
         except asyncio.CancelledError:
             cancelled = True
         except Exception:  # pylint: disable=broad-exception-caught
             _log.exception('[Node:%s] An error occurred while listening to the WebSocket connection.', self._node.name)
 
         if close_code is None:
-            ws_close_code = socket.close_code
-
-            if ws_close_code is not None:
-                close_code = aiohttp.WSCloseCode(ws_close_code)
+            close_code = socket.close_code
 
         return close_code, close_reason, cancelled
 
-    async def _handle_message_safe(self, msg: aiohttp.WSMessage):
+    async def _handle_message_safe(self, msg: aiohttp.WSMessage, socket: aiohttp.ClientWebSocketResponse):
         try:
-            await self._handle_message(msg.json())
+            if socket is self._ws and not self.destroyed:
+                await self._handle_message(msg.json())
         except Exception:  # pylint: disable=W0718
             _log.exception('[Node:%s] Unexpected error occurred whilst processing websocket message', self._node.name)
 
@@ -344,7 +363,7 @@ class Transport:
             self._state = ConnectionState.READY
             self.session_id = data['sessionId']
             self.client._dispatch_event(NodeReadyEvent(self._node, data['sessionId'], data['resumed']))
-            await self._node.manager._handle_node_ready(self._node)
+            await self._node.manager._handle_node_ready(self._node, data['sessionId'], data['resumed'])
         elif op == 'playerUpdate':
             guild_id = int(data['guildId'])
             player: Optional['BasePlayer'] = self.client.player_manager.get(guild_id)  # type: ignore
@@ -384,6 +403,9 @@ class Transport:
             if event_type not in ('TrackEndEvent', 'WebSocketClosedEvent'):  # Player was most likely destroyed if it's any of these.
                 _log.warning('[Node:%s] Received event type %s for non-existent player! GuildId: %s', self._node.name, event_type, data['guildId'])
 
+            return
+
+        if player.node is not self._node:
             return
 
         event = None
@@ -426,6 +448,8 @@ class Transport:
 
             event = TrackStuckEvent(player, player.current, data['thresholdMs'])
         elif event_type == 'WebSocketClosedEvent':
+            if data['code'] == 4006:
+                player._invalidate_voice_session(self._node)
             event = WebSocketClosedEvent(player, data['code'], data['reason'], data['byRemote'])
         else:
             if not self.client.has_listeners(IncomingWebSocketMessage):
@@ -437,7 +461,7 @@ class Transport:
         if player:
             try:
                 await player.handle_event(event)
-            except:  # noqa: E722 pylint: disable=bare-except
+            except Exception:  # pylint: disable=broad-exception-caught
                 _log.exception('Player %d encountered an error whilst handling event %s', player.guild_id, type(event).__name__)
 
     async def _send(self, **data):
@@ -459,7 +483,6 @@ class Transport:
 
             return
 
-        _log.debug('[Node:%s] Sending payload %s', self._node.name, str(data))
         assert self._ws is not None  # This should always pass as self.ws_connected returns False if the ws does not exist.
 
         try:
@@ -482,15 +505,15 @@ class Transport:
         else:
             request_url = f'{self.http_uri}/{path}'
 
+        payload = kwargs.get('json', {})
+        voice = payload.get('voice') if isinstance(payload, dict) else None
+        token = voice.get('token') if isinstance(voice, dict) else None
         if _log.isEnabledFor(logging.DEBUG):
-            logged_json = kwargs.get('json', {})
-            voice = logged_json.get('voice') if isinstance(logged_json, dict) else None
-
             if isinstance(voice, dict) and 'token' in voice:
-                logged_json = {**logged_json, 'voice': {**voice, 'token': '[REDACTED]'}}
+                payload = {**payload, 'voice': {**voice, 'token': '[REDACTED]'}}
 
             _log.debug('[Node:%s] Sending request to Lavalink with the following parameters: method=%s, url=%s, params=%s, json=%s',
-                       self._node.name, method, request_url, kwargs.get('params', {}), logged_json)
+                       self._node.name, method, request_url, kwargs.get('params', {}), payload)
 
         try:
             async with self._session.request(method=method, url=request_url,
@@ -502,8 +525,8 @@ class Transport:
                     if to is str:
                         return await res.text()
 
-                    json = await res.json()
-                    return json if to is None else to.from_dict(json)
+                    response = await res.json()
+                    return response if to is None else to.from_dict(response)
 
                 if res.status == 204:
                     return True
@@ -513,9 +536,22 @@ class Transport:
                 except (aiohttp.ContentTypeError, aiohttp.ClientPayloadError, ValueError):
                     response = {}
 
-                raise RequestError(node=self._node, status=res.status, response=response if isinstance(response, dict) else {},
-                                   params=kwargs.get('params', {}), reason=res.reason, path=res.url.path)
+                response = response if isinstance(response, dict) else {}
+                reason = _redact_voice_error(response, res.reason, token)
+                raise RequestError(node=self._node, status=res.status, response=response,
+                                   params=kwargs.get('params', {}), reason=reason, path=res.url.path)
         except (AuthenticationError, RequestError, asyncio.TimeoutError, aiohttp.ClientError):
             raise  # Pass the caught errors back to the caller in their 'original' form.
         except Exception as original:
             raise ClientError from original
+
+
+def _redact_voice_error(response: dict, reason: Optional[str], token: Any) -> Optional[str]:
+    if not isinstance(token, str) or not token:
+        return reason
+
+    for field in ('error', 'message', 'trace', 'path'):
+        if isinstance(response.get(field), str):
+            response[field] = response[field].replace(token, '[REDACTED]')
+
+    return reason.replace(token, '[REDACTED]') if reason is not None else None
